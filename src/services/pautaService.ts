@@ -5,6 +5,7 @@
 //     Mantemos compatibilidade com código antigo: "regravarPautaPorHash"
 //     aceita ID OU hash (faz lookup pelo campo 'hash' se não achar por id).
 
+import { acharMesmaVersao } from "./retificacoes";
 import {
   getFirestore,
   collection,
@@ -114,6 +115,16 @@ export async function salvarPautaNoFirestoreAuto(
   if (!snap.empty) {
     // já existe: devolve o ID existente e sinaliza a duplicidade
     return { id: snap.docs[0].id, existed: true };
+  }
+
+  // Mesma reunião e versão (ex.: o mesmo documento baixado de outro jeito do SEI)
+  if (extras?.cabecalho) {
+    try {
+      const mesma = await acharMesmaVersao(meeting, extras.cabecalho, tituloArquivo);
+      if (mesma) return { id: mesma, existed: true };
+    } catch {
+      /* segue criando */
+    }
   }
 
   const payload: PautaFirestore = {

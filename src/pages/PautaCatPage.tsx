@@ -425,7 +425,13 @@ const PautaCatPage: React.FC = () => {
       if (typeof v === "number" && Number.isFinite(v)) return v;
       return fallback;
     };
-    return { secoes: asNum(h0.secoes), tabelas: asNum(h0.tabelas), itens: asNum(h0.itens) };
+    // pautas gravadas guardam os números em `stats`; `secoes` no doc é a lista de seções
+    const st = (h0 as any).stats || {};
+    return {
+      secoes: asNum(st.secoes ?? h0.secoes),
+      tabelas: asNum(st.tabelas ?? h0.tabelas),
+      itens: asNum(st.itens ?? h0.itens),
+    };
   })();
 
   return (
@@ -553,6 +559,13 @@ const PautaCatPage: React.FC = () => {
         cabecalhoAtual={cabecalho}
         onIrParaItem={irParaItem}
         onAbrirVersao={(id) => abrirPautaSalva(id)}
+        onUnificado={(plano) => {
+          const apagadas = new Set(plano.map((p) => p.duplicada.id));
+          setHistorico((h) => h.filter((x) => !apagadas.has(x.id)));
+          const minha = plano.find((p) => p.duplicada.id === currentPautaId);
+          if (minha) abrirPautaSalva(minha.manter.id);
+          else carregarVersoesDaReuniao(currentMeeting).then(setVersoesReuniao).catch(() => {});
+        }}
       />
 
       {/* Render das seções */}

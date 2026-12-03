@@ -1,8 +1,14 @@
 // src/components/PainelRetificacoes.tsx
 // Mudanças informadas no cabeçalho de cada versão (original / retificadas) de uma reunião.
-import React, { useState } from "react";
-import type { CabecalhoPauta, NotaRetificacao, VersaoReuniao, TipoNota } from "../services/retificacoes";
-import { rotuloVersao } from "../services/retificacoes";
+import React, { useMemo, useState } from "react";
+import toast from "react-hot-toast";
+import type { CabecalhoPauta, NotaRetificacao, VersaoReuniao, TipoNota, ItemUnificacao } from "../services/retificacoes";
+import {
+  rotuloVersao,
+  planejarUnificacao,
+  contarAtribuicoesDaPauta,
+  executarUnificacao,
+} from "../services/retificacoes";
 
 const COR_TIPO: Record<TipoNota, string> = {
   retirada: "bg-red-50 text-red-700 border-red-200",
@@ -60,8 +66,41 @@ const PainelRetificacoes: React.FC<{
   cabecalhoAtual: CabecalhoPauta | null;
   onIrParaItem?: (item: string) => void;
   onAbrirVersao?: (id: string) => void;
-}> = ({ versoes, atualId, cabecalhoAtual, onIrParaItem, onAbrirVersao }) => {
+  /** chamado após unificar duplicatas (para recarregar e, se preciso, abrir a entrada mantida) */
+  onUnificado?: (plano: ItemUnificacao[]) => void;
+}> = ({ versoes, atualId, cabecalhoAtual, onIrParaItem, onAbrirVersao, onUnificado }) => {
   const [aberto, setAberto] = useState(true);
+  const [unificando, setUnificando] = useState(false);
+  const plano = useMemo(() => planejarUnificacao(versoes), [versoes]);
+
+  const nomeVersao = (v: VersaoReuniao) =>
+    `${v.cabecalho ? rotuloVersao(v.cabecalho) : "sem registro"} — ${v.tituloArquivo || v.id}`;
+
+  const unificar = async () => {
+    if (!plano.length) return;
+    setUnificando(true);
+    try {
+      const contagens = await Promise.all(plano.map((p) => contarAtribuicoesDaPauta(p.duplicada.id)));
+      const linhas = plano.map(
+        (p, i) =>
+          `• Apagar: ${nomeVersao(p.duplicada)}\n   → manter: ${nomeVersao(p.manter)}\n   (${contagens[i]} atribuição(ões) serão transferidas)`
+      );
+      const ok = window.confirm(
+        `Unificar ${plano.length} entrada(s) duplicada(s) desta reunião?\n\n${linhas.join("\n\n")}\n\n` +
+          `As atribuições, análises e vínculos de comparação passam para a entrada mantida. ` +
+          `As entradas duplicadas são apagadas em seguida (não há como desfazer).`
+      );
+      if (!ok) return;
+      const r = await executarUnificacao(plano);
+      toast.success(`${r.apagadas} entrada(s) unificada(s); ${r.atribuicoes} atribuição(ões) transferida(s).`);
+      onUnificado?.(plano);
+    } catch (e: any) {
+      console.error(e);
+      toast.error(e?.message || "Falha ao unificar as entradas.");
+    } finally {
+      setUnificando(false);
+    }
+  };
 
   const lista: VersaoReuniao[] = versoes.length
     ? versoes.map((v) => (v.id === atualId && cabecalhoAtual ? { ...v, cabecalho: cabecalhoAtual } : v))
@@ -83,9 +122,23 @@ const PainelRetificacoes: React.FC<{
           Mudanças nas retificações{reuniao ? ` — ${reuniao}` : ""}
         </span>
         <span className="text-xs text-amber-800">
-          {lista.length} versão(ões) {aberto ? "▲" : "▼"}
+          {lista.length} entrada(s) {aberto ? "▲" : "▼"}
         </span>
       </button>
+      {plano.length > 0 && (
+        <div className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded border border-amber-300 bg-white px-3 py-2 text-sm">
+          <span className="text-amber-900">
+            Há {plano.length} entrada(s) duplicada(s) de uma mesma versão desta reunião.
+          </span>
+          <button
+            className="rounded bg-amber-600 px-3 py-1.5 text-white hover:bg-amber-700 disabled:opacity-60"
+            onClick={unificar}
+            disabled={unificando}
+          >
+            {unificando ? "Unificando…" : "Unificar duplicatas"}
+          </button>
+        </div>
+      )}
       {aberto && (
         <div className="px-4 pb-4 space-y-4">
           {lista.map((v) => {
@@ -96,6 +149,9 @@ const PainelRetificacoes: React.FC<{
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                   <div className="font-medium text-gray-900">
                     {c ? rotuloVersao(c) : "Versão sem registro de cabeçalho"}
+                    {plano.some((p) => p.duplicada.id === v.id) && (
+                      <span className="ml-2 rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600">duplicada</span>
+                    )}
                     {atual && <span className="ml-2 text-xs text-amber-700">(aberta)</span>}
                   </div>
                   <div className="flex items-center gap-2 text-xs text-gray-500">
