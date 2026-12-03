@@ -3,6 +3,8 @@ import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { getFirestore, collection, getDocs, deleteDoc, doc } from "firebase/firestore";
 import { getNcmSetCgim } from "../services/ncmsService";
+import { rotuloVersao, type CabecalhoPauta } from "../services/retificacoes";
+import { ListaNotas } from "../components/PainelRetificacoes";
 
 type PautaRow = Record<string, any>;
 
@@ -14,6 +16,7 @@ type PautaItem = {
   pleitos: number;
   pleitosCgim: number;
   novos?: number; alterados?: number; removidos?: number;
+  cabecalho?: CabecalhoPauta | null;
 };
 
 type RawPauta = {
@@ -27,6 +30,7 @@ type RawPauta = {
   secoes: number;
   rows: PautaRow[];
   cont?: { novos?: number; alterados?: number; removidos?: number };
+  cabecalho?: CabecalhoPauta | null;
 };
 
 const db = getFirestore();
@@ -88,6 +92,7 @@ function extractFields(row: PautaRow) {
 }
 
 function isRetFlag(p: any): boolean {
+  if (p?.cabecalho && typeof p.cabecalho.retificada === "boolean") return p.cabecalho.retificada;
   return !!(p?.diffResumo?.baseId || p?.isRetificadora) || /retificad/i.test(String(p?.arquivo || ""));
 }
 
@@ -108,6 +113,7 @@ async function buildRawList(): Promise<RawPauta[]> {
       secoes: Array.isArray(p?.sections) ? p.sections.length : Array.isArray(p?.secoes) ? p.secoes.length : 0,
       rows: flattenRowsFromPauta(p),
       cont: p?.diffResumo?.contagens || p?.contagens || undefined,
+      cabecalho: (p?.cabecalho as CabecalhoPauta) || null,
     });
   });
   return arr;
@@ -120,8 +126,10 @@ async function buildRawList(): Promise<RawPauta[]> {
  */
 function computeVersionMap(list: RawPauta[]): Map<string, number> {
   const vmap = new Map<string, number>();
+  // 0) versão lida do cabeçalho da própria pauta (mais confiável)
+  for (const r of list) if (r.cabecalho?.retificada && r.cabecalho.versao) vmap.set(r.id, r.cabecalho.versao);
   // 1) direto por revIndex
-  for (const r of list) if (typeof r.revIndex === "number") vmap.set(r.id, r.revIndex + 1);
+  for (const r of list) if (!vmap.has(r.id) && typeof r.revIndex === "number") vmap.set(r.id, r.revIndex + 1);
   // 2) por baseId explícito
   const byBaseId: Record<string, RawPauta[]> = {};
   for (const r of list) {
@@ -196,7 +204,9 @@ async function buildItemsOrderedByMeeting(list: RawPauta[]): Promise<PautaItem[]
         if (n8.length === 8 && ncmSet.has(n8)) cgim++;
       }
       const vN = versionMap.get(r.id);
-      const reuniao = isRet ? `${g.baseName}${vN ? ` (RETIFICADA v${vN})` : " (RETIFICADA)"}` : g.baseName;
+      const reuniao = r.cabecalho
+        ? (r.cabecalho.retificada ? `${g.baseName} — ${rotuloVersao(r.cabecalho)}` : g.baseName)
+        : isRet ? `${g.baseName}${vN ? ` (RETIFICADA v${vN})` : " (RETIFICADA)"}` : g.baseName;
       items.push({
         id: r.id,
         tituloArquivo: r.tituloArquivo,
@@ -207,6 +217,7 @@ async function buildItemsOrderedByMeeting(list: RawPauta[]): Promise<PautaItem[]
         novos: r.cont?.novos ?? 0,
         alterados: r.cont?.alterados ?? 0,
         removidos: r.cont?.removidos ?? 0,
+        cabecalho: r.cabecalho,
       });
     };
 
@@ -273,15 +284,16 @@ const HistoricoPautasPage: React.FC = () => {
               <th className="p-3 font-medium">Novos</th>
               <th className="p-3 font-medium">Alterados</th>
               <th className="p-3 font-medium">Removidos</th>
+              <th className="p-3 font-medium">Mudanças da retificação</th>
               <th className="p-3 font-medium">Ações</th>
             </tr>
           </thead>
           <tbody>
             {carregando && (
-              <tr><td className="p-3" colSpan={9}>Carregando…</td></tr>
+              <tr><td className="p-3" colSpan={10}>Carregando…</td></tr>
             )}
             {!carregando && itens.length === 0 && (
-              <tr><td className="p-3" colSpan={9}>Nenhuma pauta encontrada.</td></tr>
+              <tr><td className="p-3" colSpan={10}>Nenhuma pauta encontrada.</td></tr>
             )}
             {!carregando && itens.map((it) => (
               <tr key={it.id} className="border-t hover:bg-slate-50">
@@ -293,6 +305,20 @@ const HistoricoPautasPage: React.FC = () => {
                 <td className="p-3">{it.novos ?? "—"}</td>
                 <td className="p-3">{it.alterados ?? "—"}</td>
                 <td className="p-3">{it.removidos ?? "—"}</td>
+                <td className="p-3 min-w-[14rem]">
+                  {!it.cabecalho ? (
+                    <span className="text-xs text-gray-400" title="Reimporte e reprocesse esta pauta para registrar o cabeçalho">sem registro</span>
+                  ) : !it.cabecalho.retificada ? (
+                    <span className="text-xs text-gray-500">original</span>
+                  ) : it.cabecalho.notas.length === 0 ? (
+                    <span className="text-xs text-gray-500">não detalhadas</span>
+                  ) : (
+                    <details>
+                      <summary className="cursor-pointer text-blue-700">{it.cabecalho.notas.length} mudança(s)</summary>
+                      <div className="mt-2 max-w-xl"><ListaNotas notas={it.cabecalho.notas} /></div>
+                    </details>
+                  )}
+                </td>
                 <td className="p-3">
                   <div className="flex gap-2">
                     <button className="px-3 py-1 rounded border hover:bg-gray-50" onClick={() => nav(`/pauta?id=${encodeURIComponent(it.id)}`)}>

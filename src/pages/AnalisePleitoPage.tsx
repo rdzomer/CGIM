@@ -19,6 +19,15 @@ import {
 import { makeAtribuicaoId } from "../services/atribuicoesService";
 import { resolverAnalista } from "../services/analistas";
 import { projectLinha, flattenPautaRows, findRowForPleito, splitNotasTecnicas } from "../services/pleitoFields";
+import {
+  carregarVersoesDaReuniao,
+  alertasDoPleito,
+  notasDaSecao,
+  type AlertaRetificacao,
+  type CabecalhoPauta,
+  type NotaRetificacao,
+} from "../services/retificacoes";
+import { TipoBadge, ListaNotas } from "../components/PainelRetificacoes";
 
 /* ----------------------------- Tipos ----------------------------- */
 type Analise = { resumo?: string; comercio?: string; tecnica?: string; sugestao?: string };
@@ -210,6 +219,8 @@ const AnalisePleitoPage: React.FC = () => {
 
   const [copiedSei, setCopiedSei] = useState<string | null>(null);
   const [notasTecnicas, setNotasTecnicas] = useState<string[]>([]);
+  const [alertasRetif, setAlertasRetif] = useState<AlertaRetificacao[]>([]);
+  const [notasSecaoRetif, setNotasSecaoRetif] = useState<NotaRetificacao[]>([]);
 
   const [prevIdMigrated, setPrevIdMigrated] = useState<string | null>(null);
   const [isRetificadora, setIsRetificadora] = useState<boolean>(false);
@@ -374,10 +385,16 @@ const AnalisePleitoPage: React.FC = () => {
       let linha: Record<string, any> | null = Object.keys(base).length ? base : null;
       // procura primeiro na pauta aberta pelo analista; depois na pauta gravada na atribuição
       const pautasCandidatas = Array.from(new Set([pautaIdQS, loaded.pautaId].filter(Boolean))) as string[];
+      let meetingDaPauta: string | null = null;
+      let cabecalhoDaPauta: CabecalhoPauta | null = null;
       for (const pid of pautasCandidatas) {
         try {
           const pautaSnap = await getDoc(doc(db, "pautas", pid));
           if (!pautaSnap.exists()) continue;
+          if (!meetingDaPauta) {
+            meetingDaPauta = (pautaSnap.data() as any)?.meeting || null;
+            cabecalhoDaPauta = ((pautaSnap.data() as any)?.cabecalho as CabecalhoPauta) || null;
+          }
           const achado = findRowForPleito(flattenPautaRows(pautaSnap.data()), {
             pleitoKey: loaded.pleitoKey || pleitoKeyQS,
             ncm: loaded.ncm,
@@ -411,6 +428,15 @@ const AnalisePleitoPage: React.FC = () => {
       });
       setFicha(fichaLocal);
       setAtr({ ...loaded });
+
+      // Mudanças informadas nas retificações da reunião que citam este pleito
+      setNotasSecaoRetif(cabecalhoDaPauta?.retificada ? notasDaSecao(cabecalhoDaPauta.notas, loaded.tituloSecao) : []);
+      try {
+        const versoes = await carregarVersoesDaReuniao(meetingDaPauta);
+        setAlertasRetif(alertasDoPleito(versoes, { ncm: loaded.ncm, produto: loaded.produto }));
+      } catch {
+        setAlertasRetif([]);
+      }
 
       // 10) Se abrimos com atrId legado e não existia targetDocId, migra para o novo
       if (atrId && targetDocId && atrId !== targetDocId) {
@@ -824,6 +850,37 @@ const AnalisePleitoPage: React.FC = () => {
           <Info label="Produto (pleito)" value={atr.produto || produtoQS || "—"} className="md:col-span-2" />
           <Info label="Pleiteante" value={atr.pleiteante || pleiteanteQS || "—"} className="md:col-span-2" />
         </div>
+
+        {/* ===== Retificações da pauta que citam este pleito ===== */}
+        {alertasRetif.length > 0 && (
+          <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3">
+            <div className="text-xs font-medium text-amber-900 mb-2">Este pleito é citado em retificação da pauta</div>
+            <ul className="space-y-2">
+              {alertasRetif.map((a, i) => (
+                <li key={i} className="text-sm">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <TipoBadge tipo={a.nota.tipo} />
+                    <span className="font-medium text-gray-900">{a.rotulo}</span>
+                    {a.nota.itens.length > 0 && <span className="text-gray-600">· item {a.nota.itens.join(", ")}</span>}
+                  </div>
+                  <div className="mt-0.5 text-gray-800">
+                    {a.citacoes.map((c) => `NCM ${c.ncmFmt}${c.descricao ? ` (${c.descricao})` : ""}`).join("; ")}
+                  </div>
+                  <details className="mt-0.5">
+                    <summary className="cursor-pointer text-xs text-amber-800">texto completo da nota</summary>
+                    <div className="text-xs text-gray-700 mt-1">{a.nota.texto}</div>
+                  </details>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {notasSecaoRetif.length > 0 && (
+          <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50/40 p-3">
+            <div className="text-xs font-medium text-amber-900 mb-2">Mudanças da retificação nesta seção da pauta</div>
+            <ListaNotas notas={notasSecaoRetif} />
+          </div>
+        )}
 
         {/* ===== Nota(s) Técnica(s) da SE/CAMEX ===== */}
         <div className="mt-4 rounded-lg border border-indigo-200 bg-indigo-50/60 p-3">

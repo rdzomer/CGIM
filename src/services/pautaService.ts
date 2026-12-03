@@ -37,6 +37,7 @@ export type PautaFirestore = {
   secoes: Secao[];
   stats: Stats;
   meeting?: string | null;          // ex.: "Reunião do CAT — Setembro/2025"
+  cabecalho?: any;                  // título/versão e notas de retificação (ver services/retificacoes.ts)
   meetingDate?: any;                // opcional (Timestamp/Date)
   createdAt?: any;
   updatedAt?: any;
@@ -103,7 +104,8 @@ export async function salvarPautaNoFirestoreAuto(
   hash: string,
   secoes: Secao[],
   stats: Stats,
-  meeting?: string | null
+  meeting?: string | null,
+  extras?: Partial<PautaFirestore>
 ): Promise<{ id: string; existed: boolean } | null> {
   const db = getFirestore();
   // Dedupe por hash
@@ -120,6 +122,7 @@ export async function salvarPautaNoFirestoreAuto(
     secoes,
     stats,
     meeting: meeting ?? null,
+    ...(extras || {}),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
