@@ -6,7 +6,17 @@
 // do item 1. Ex.: "Item 2.3 - Retirada de pauta dos seguintes pleitos: NCM ...".
 // Cada versão lista apenas o que mudou em relação à versão anterior.
 
-import { getFirestore, collection, getDocs, query, where } from "firebase/firestore";
+import {
+  getFirestore,
+  collection,
+  getDocs,
+  getDoc,
+  query,
+  where,
+  doc,
+  writeBatch,
+  deleteDoc,
+} from "firebase/firestore";
 
 export type CitacaoNcm = { ncm: string; ncmFmt: string; descricao: string };
 
@@ -165,10 +175,11 @@ export async function carregarVersoesDaReuniao(meeting?: string | null): Promise
       cabecalho: (v?.cabecalho as CabecalhoPauta) || null,
     };
   });
+  // com cabeçalho primeiro (original, retificada, 2ª versão...), depois as sem registro
   return lista.sort((a, b) => {
-    const va = a.cabecalho?.versao ?? -1;
-    const vb = b.cabecalho?.versao ?? -1;
-    if (va !== vb && va >= 0 && vb >= 0) return va - vb;
+    const va = a.cabecalho ? a.cabecalho.versao : 1000;
+    const vb = b.cabecalho ? b.cabecalho.versao : 1000;
+    if (va !== vb) return va - vb;
     return a.createdAtMs - b.createdAtMs;
   });
 }
@@ -214,4 +225,133 @@ export function alertasDoPleito(
     }
   }
   return out;
+}
+
+/* ===================== Duplicatas da mesma versão ===================== */
+
+/** Nº do documento SEI no nome do arquivo ("… (SEI nº 65751561).html", "[1]-65751561_Agenda.html"). */
+export function numeroSeiDoArquivo(nome?: string | null): string {
+  const m = String(nome ?? "").match(/(\d{7,10})/);
+  return m ? m[1] : "";
+}
+
+/** Versão de uma entrada sem cabeçalho gravado, deduzida do nome do arquivo. */
+function versaoPeloNomeDoArquivo(nome: string): { retificada: boolean; versao: number } {
+  const retificada = /retificad/i.test(nome);
+  const mv = nome.match(/(\d+)\s*[ªa°º]?\s*Vers[ãa]o/i);
+  return { retificada, versao: retificada ? (mv ? parseInt(mv[1], 10) : 1) : 0 };
+}
+
+export type ItemUnificacao = { duplicada: VersaoReuniao; manter: VersaoReuniao };
+
+/**
+ * Para cada versão da reunião, mantém uma entrada (a mais recente com cabeçalho)
+ * e marca as demais como duplicadas. Entradas sem cabeçalho são associadas pelo
+ * nº SEI do arquivo ou, na falta dele, pela versão indicada no nome do arquivo.
+ */
+export function planejarUnificacao(versoes: VersaoReuniao[]): ItemUnificacao[] {
+  const comCab = versoes.filter((v) => v.cabecalho);
+  const chave = (c: { retificada: boolean; versao: number }) => `${c.retificada ? 1 : 0}|${c.versao}`;
+
+  const manterPorVersao = new Map<string, VersaoReuniao>();
+  for (const v of [...comCab].sort((a, b) => b.createdAtMs - a.createdAtMs)) {
+    const k = chave(v.cabecalho!);
+    if (!manterPorVersao.has(k)) manterPorVersao.set(k, v);
+  }
+  const keepIds = new Set(Array.from(manterPorVersao.values()).map((v) => v.id));
+
+  const plano: ItemUnificacao[] = [];
+  for (const v of versoes) {
+    if (keepIds.has(v.id)) continue;
+    let manter: VersaoReuniao | undefined;
+    if (v.cabecalho) {
+      manter = manterPorVersao.get(chave(v.cabecalho));
+    } else {
+      const sei = numeroSeiDoArquivo(v.tituloArquivo);
+      if (sei) manter = Array.from(manterPorVersao.values()).find((k) => numeroSeiDoArquivo(k.tituloArquivo) === sei);
+      if (!manter) manter = manterPorVersao.get(chave(versaoPeloNomeDoArquivo(v.tituloArquivo)));
+    }
+    if (manter && manter.id !== v.id) plano.push({ duplicada: v, manter });
+  }
+  return plano;
+}
+
+/** Quantas atribuições apontam para a pauta. */
+export async function contarAtribuicoesDaPauta(pautaId: string): Promise<number> {
+  const snap = await getDocs(query(collection(getFirestore(), "atribuicoes"), where("pautaId", "==", pautaId)));
+  return snap.size;
+}
+
+async function atualizarEmLotes(refs: any[], data: Record<string, any>) {
+  const db = getFirestore();
+  for (let i = 0; i < refs.length; i += 400) {
+    const b = writeBatch(db);
+    for (const r of refs.slice(i, i + 400)) b.update(r, data);
+    await b.commit();
+  }
+}
+
+/**
+ * Transfere para a entrada mantida tudo o que aponta para a duplicada e depois
+ * apaga a duplicada: atribuições (pautaId), retificadoras que a usam como base
+ * (diffResumo.baseId), histórico de análises e a lista de removidos do diff.
+ */
+export async function executarUnificacao(plano: ItemUnificacao[]) {
+  const db = getFirestore();
+  let atribuicoes = 0;
+  let apagadas = 0;
+  for (const { duplicada, manter } of plano) {
+    const de = duplicada.id;
+    const para = manter.id;
+
+    const atr = await getDocs(query(collection(db, "atribuicoes"), where("pautaId", "==", de)));
+    await atualizarEmLotes(atr.docs.map((d) => d.ref), { pautaId: para });
+    atribuicoes += atr.size;
+
+    const hist = await getDocs(query(collection(db, "analisesHistoricas"), where("pautaId", "==", de)));
+    await atualizarEmLotes(hist.docs.map((d) => d.ref), { pautaId: para });
+
+    const rets = await getDocs(query(collection(db, "pautas"), where("diffResumo.baseId", "==", de)));
+    await atualizarEmLotes(
+      rets.docs.filter((d) => d.id !== para).map((d) => d.ref),
+      { "diffResumo.baseId": para }
+    );
+
+    // preserva o resultado da comparação (removidos/alterados) se só a duplicada o tinha
+    const [dupSnap, keepSnap] = await Promise.all([getDoc(doc(db, "pautas", de)), getDoc(doc(db, "pautas", para))]);
+    const dup = dupSnap.data() as any;
+    const keep = keepSnap.data() as any;
+    if (dup?.diffResumo && !keep?.diffResumo && dup.diffResumo.baseId !== para) {
+      const b = writeBatch(db);
+      b.update(doc(db, "pautas", para), {
+        diffResumo: dup.diffResumo,
+        ...(Array.isArray(dup.removidos) && !keep?.removidos ? { removidos: dup.removidos } : {}),
+      });
+      await b.commit();
+    }
+
+    await deleteDoc(doc(db, "pautas", de));
+    apagadas++;
+  }
+  return { atribuicoes, apagadas };
+}
+
+/** Pauta já gravada da mesma reunião e versão (pelo cabeçalho ou pelo nº SEI do arquivo). */
+export async function acharMesmaVersao(
+  meeting: string | null | undefined,
+  cab: CabecalhoPauta,
+  nomeArquivo: string
+): Promise<string | null> {
+  if (!norm(meeting)) return null;
+  const versoes = await carregarVersoesDaReuniao(meeting);
+  const sei = numeroSeiDoArquivo(nomeArquivo);
+  const porCab = versoes
+    .filter((v) => v.cabecalho && v.cabecalho.retificada === cab.retificada && v.cabecalho.versao === cab.versao)
+    .sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
+  if (porCab) return porCab.id;
+  if (sei) {
+    const porSei = versoes.find((v) => numeroSeiDoArquivo(v.tituloArquivo) === sei);
+    if (porSei) return porSei.id;
+  }
+  return null;
 }
