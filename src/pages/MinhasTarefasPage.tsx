@@ -22,6 +22,8 @@ import {
 } from "recharts";
 import { makeAtribuicaoId, gerarPleitoKey } from "../services/atribuicoesService";
 import { flattenPautaRows, findRowForPleito, projectLinha as projectCampos, splitNotasTecnicas, pleitoKeyFromRow } from "../services/pleitoFields";
+import { carregarVersoesDaReuniao, alertasDoPleito, type VersaoReuniao } from "../services/retificacoes";
+import { TipoBadge } from "../components/PainelRetificacoes";
 
 /* ==================== Tipos ==================== */
 type MiniUser = { uid?: string; email?: string; nome?: string } | null;
@@ -571,6 +573,7 @@ const MinhasTarefasPage: React.FC = () => {
 
   const [loading, setLoading] = useState(true);
   const [tarefas, setTarefas] = useState<Atribuicao[]>([]);
+  const [versoesReuniao, setVersoesReuniao] = useState<VersaoReuniao[]>([]);
   const [copyLoading] = useState<Record<string, boolean>>({});
   const [priorMap, setPriorMap] = useState<Record<string, string | null>>({});
 
@@ -748,6 +751,13 @@ const MinhasTarefasPage: React.FC = () => {
         });
 
         setTarefas(merged);
+        // versões da mesma reunião, para avisar pleitos citados em retificações
+        try {
+          const meeting = (pauta as any)?.meeting || null;
+          setVersoesReuniao(meeting ? await carregarVersoesDaReuniao(meeting) : []);
+        } catch {
+          setVersoesReuniao([]);
+        }
 
         const entries = await Promise.all(
           merged.map(async (t) => {
@@ -976,6 +986,13 @@ const MinhasTarefasPage: React.FC = () => {
                             <div className="text-gray-400">—</div>
                           )}
                         </div>
+                        {alertasDoPleito(versoesReuniao, { ncm: t.ncm, produto: t.produto }).map((a, i) => (
+                          <div key={`retif-${i}`} className="col-span-2 rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 flex flex-wrap items-center gap-1.5">
+                            <TipoBadge tipo={a.nota.tipo} />
+                            <span className="font-medium">{a.rotulo}{a.nota.itens.length ? ` · item ${a.nota.itens.join(", ")}` : ""}:</span>
+                            <span>{a.citacoes.map((c) => `NCM ${c.ncmFmt}${c.descricao ? ` (${c.descricao})` : ""}`).join("; ")}</span>
+                          </div>
+                        ))}
                       </div>
 
                       <div className="mt-4 flex flex-wrap gap-2" onClick={(e) => e.stopPropagation()}>

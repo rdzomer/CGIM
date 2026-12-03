@@ -18,6 +18,15 @@ import {
 import { ANALISTAS } from "../services/analistas";
 import { parsePautaHtml, decodeHtmlBest } from "../services/pautaParser";
 import { norm, normKey, projectLinha, pleitoKeyFromRow } from "../services/pleitoFields";
+import {
+  extrairCabecalho,
+  carregarVersoesDaReuniao,
+  notasDaSecao,
+  numeroDaSecao,
+  type CabecalhoPauta,
+  type VersaoReuniao,
+} from "../services/retificacoes";
+import PainelRetificacoes, { ListaNotas } from "../components/PainelRetificacoes";
 
 // Firestore (para atualizar metadados e, se preciso, localizar pauta pelo hash)
 import {
@@ -178,6 +187,8 @@ const PautaCatPage: React.FC = () => {
   const [historico, setHistorico] = useState<HistoricoItem[]>([]);
   const [currentPautaId, setCurrentPautaId] = useState<string | null>(null);
   const [currentMeeting, setCurrentMeeting] = useState<string | null>(null);
+  const [cabecalho, setCabecalho] = useState<CabecalhoPauta | null>(null);
+  const [versoesReuniao, setVersoesReuniao] = useState<VersaoReuniao[]>([]);
 
   // >>> DIF entre pautas
   const [pautaBaseId, setPautaBaseId] = useState<string>("");
@@ -207,6 +218,7 @@ const PautaCatPage: React.FC = () => {
       setStats(full.stats || null);
       setCurrentPautaId(id);
       setCurrentMeeting(full.meeting || full.title || null);
+      setCabecalho((full.cabecalho as CabecalhoPauta) || null);
       setFirestoreBadge(null);
       setDupInfo(null);
       if (aviso) toast.success(aviso);
@@ -234,6 +246,22 @@ const PautaCatPage: React.FC = () => {
     setTimeout(() => document.getElementById(`secao-${idx}`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 300);
   }, [secaoDaUrl, secoes]);
 
+  // Versões da mesma reunião (original e retificadas) com as mudanças de cada uma
+  useEffect(() => {
+    if (!currentMeeting) { setVersoesReuniao([]); return; }
+    carregarVersoesDaReuniao(currentMeeting).then(setVersoesReuniao).catch(() => setVersoesReuniao([]));
+  }, [currentMeeting, currentPautaId, firestoreBadge]);
+
+  const irParaItem = (item: string) => {
+    const idx = secoes.findIndex((s) => {
+      const n = numeroDaSecao(s.titulo);
+      return n === item || n.startsWith(item + ".");
+    });
+    const el = idx >= 0 ? document.getElementById(`secao-${idx}`) : null;
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    else toast(`O item ${item} não tem pleitos exibidos${somenteCgim ? " (filtro CGIM ativo)" : ""}.`, { icon: "ℹ️" });
+  };
+
   function abrirFileDialog() { inputRef.current?.click(); }
 
   const aplicarDiffSeHouver = async (pautaId: string) => {
@@ -258,9 +286,14 @@ const PautaCatPage: React.FC = () => {
     setSecoes(secoes);
     setStats(stats);
     setCurrentMeeting(meeting);
+    const cab = extrairCabecalho(html);
+    setCabecalho(cab);
 
     const fileHash = await hashDoArquivo(buf);
-    const res = await salvarPautaNoFirestoreAuto(file.name, fileHash, secoes, stats, meeting);
+    const res = await salvarPautaNoFirestoreAuto(file.name, fileHash, secoes, stats, meeting, {
+      cabecalho: cab,
+      isRetificadora: cab.retificada,
+    });
     if (!res) {
       toast.error("Falha ao salvar a pauta.");
       return;
@@ -307,11 +340,14 @@ const PautaCatPage: React.FC = () => {
       const html = decodeHtmlBest(dupInfo.buf);
       const meeting = extrairMeeting(html);
       const novo = parsePautaHtml(html);
+      const cab = extrairCabecalho(html);
       const alvo = dupInfo.existingId;
 
       await updateDoc(doc(db, "pautas", alvo), {
         secoes: novo.secoes,
         stats: novo.stats,
+        cabecalho: cab,
+        isRetificadora: cab.retificada,
         meeting: meeting || null,
         tituloArquivo: dupInfo.fileName,
         updatedAt: serverTimestamp(),
@@ -320,6 +356,7 @@ const PautaCatPage: React.FC = () => {
       setCurrentPautaId(alvo);
       setSecoes(novo.secoes);
       setStats(novo.stats);
+      setCabecalho(cab);
       setFirestoreBadge("novo");
       setDupInfo(null);
       toast.success(`Pauta regravada: ${novo.stats.itens} itens em ${novo.stats.secoes} seções.`);
@@ -510,6 +547,14 @@ const PautaCatPage: React.FC = () => {
         )}
       </div>
 
+      <PainelRetificacoes
+        versoes={versoesReuniao}
+        atualId={currentPautaId}
+        cabecalhoAtual={cabecalho}
+        onIrParaItem={irParaItem}
+        onAbrirVersao={(id) => abrirPautaSalva(id)}
+      />
+
       {/* Render das seções */}
       {secoesFiltradas.map((sec, idxSec) => {
         // união dos cabeçalhos da seção com as chaves das linhas: pautas gravadas
@@ -527,6 +572,12 @@ const PautaCatPage: React.FC = () => {
               <span className="break-words">{String(sec.titulo)}</span>
               <span className="text-sm text-gray-500">{Number(sec.qtd) || 0} pleitos</span>
             </div>
+            {cabecalho?.retificada && notasDaSecao(cabecalho.notas, sec.titulo).length > 0 && (
+              <div className="px-4 py-2 border-b bg-amber-50/60">
+                <div className="text-xs font-medium text-amber-900 mb-1">Mudanças desta retificação neste item</div>
+                <ListaNotas notas={notasDaSecao(cabecalho.notas, sec.titulo)} />
+              </div>
+            )}
 
             <div>
               <table className="w-full">
