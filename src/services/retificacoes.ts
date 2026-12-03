@@ -300,40 +300,74 @@ export async function executarUnificacao(plano: ItemUnificacao[]) {
   const db = getFirestore();
   let atribuicoes = 0;
   let apagadas = 0;
+  const avisos: string[] = [];
+
+  const ehPermissao = (e: any) =>
+    String(e?.code || "").includes("permission-denied") || /permission/i.test(String(e?.message || ""));
+
+  /** Executa uma etapa; se falhar, diz qual foi. Etapas opcionais sem permissão são puladas. */
+  async function etapa<T>(nome: string, fn: () => Promise<T>, opcional = false): Promise<T | undefined> {
+    try {
+      return await fn();
+    } catch (e: any) {
+      if (opcional && ehPermissao(e)) {
+        if (!avisos.includes(nome)) avisos.push(nome);
+        return undefined;
+      }
+      const motivo = ehPermissao(e) ? "sem permissão no Firestore" : e?.message || String(e);
+      throw new Error(`Falha ao ${nome} (${motivo}). Nada foi apagado nesta entrada; pode tentar de novo.`);
+    }
+  }
+
   for (const { duplicada, manter } of plano) {
     const de = duplicada.id;
     const para = manter.id;
 
-    const atr = await getDocs(query(collection(db, "atribuicoes"), where("pautaId", "==", de)));
-    await atualizarEmLotes(atr.docs.map((d) => d.ref), { pautaId: para });
-    atribuicoes += atr.size;
+    await etapa("transferir as atribuições", async () => {
+      const atr = await getDocs(query(collection(db, "atribuicoes"), where("pautaId", "==", de)));
+      await atualizarEmLotes(atr.docs.map((d) => d.ref), { pautaId: para });
+      atribuicoes += atr.size;
+    });
 
-    const hist = await getDocs(query(collection(db, "analisesHistoricas"), where("pautaId", "==", de)));
-    await atualizarEmLotes(hist.docs.map((d) => d.ref), { pautaId: para });
-
-    const rets = await getDocs(query(collection(db, "pautas"), where("diffResumo.baseId", "==", de)));
-    await atualizarEmLotes(
-      rets.docs.filter((d) => d.id !== para).map((d) => d.ref),
-      { "diffResumo.baseId": para }
+    // coleção auxiliar (rascunhos de análises anteriores): opcional
+    await etapa(
+      "atualizar o histórico de análises",
+      async () => {
+        const hist = await getDocs(query(collection(db, "analisesHistoricas"), where("pautaId", "==", de)));
+        await atualizarEmLotes(hist.docs.map((d) => d.ref), { pautaId: para });
+      },
+      true
     );
 
-    // preserva o resultado da comparação (removidos/alterados) se só a duplicada o tinha
-    const [dupSnap, keepSnap] = await Promise.all([getDoc(doc(db, "pautas", de)), getDoc(doc(db, "pautas", para))]);
-    const dup = dupSnap.data() as any;
-    const keep = keepSnap.data() as any;
-    if (dup?.diffResumo && !keep?.diffResumo && dup.diffResumo.baseId !== para) {
-      const b = writeBatch(db);
-      b.update(doc(db, "pautas", para), {
-        diffResumo: dup.diffResumo,
-        ...(Array.isArray(dup.removidos) && !keep?.removidos ? { removidos: dup.removidos } : {}),
-      });
-      await b.commit();
-    }
+    await etapa("atualizar as pautas retificadoras que usam esta como base", async () => {
+      const rets = await getDocs(query(collection(db, "pautas"), where("diffResumo.baseId", "==", de)));
+      await atualizarEmLotes(
+        rets.docs.filter((d) => d.id !== para).map((d) => d.ref),
+        { "diffResumo.baseId": para }
+      );
+    });
 
-    await deleteDoc(doc(db, "pautas", de));
+    // preserva o resultado da comparação (removidos/alterados) se só a duplicada o tinha
+    await etapa("copiar o resultado da comparação entre versões", async () => {
+      const [dupSnap, keepSnap] = await Promise.all([getDoc(doc(db, "pautas", de)), getDoc(doc(db, "pautas", para))]);
+      const dup = dupSnap.data() as any;
+      const keep = keepSnap.data() as any;
+      if (dup?.diffResumo && !keep?.diffResumo && dup.diffResumo.baseId !== para) {
+        const b = writeBatch(db);
+        b.update(doc(db, "pautas", para), {
+          diffResumo: dup.diffResumo,
+          ...(Array.isArray(dup.removidos) && !keep?.removidos ? { removidos: dup.removidos } : {}),
+        });
+        await b.commit();
+      }
+    });
+
+    await etapa("apagar a entrada duplicada", async () => {
+      await deleteDoc(doc(db, "pautas", de));
+    });
     apagadas++;
   }
-  return { atribuicoes, apagadas };
+  return { atribuicoes, apagadas, avisos };
 }
 
 /** Pauta já gravada da mesma reunião e versão (pelo cabeçalho ou pelo nº SEI do arquivo). */

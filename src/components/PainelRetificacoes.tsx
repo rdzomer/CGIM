@@ -80,7 +80,9 @@ const PainelRetificacoes: React.FC<{
     if (!plano.length) return;
     setUnificando(true);
     try {
-      const contagens = await Promise.all(plano.map((p) => contarAtribuicoesDaPauta(p.duplicada.id)));
+      const contagens = await Promise.all(
+        plano.map((p) => contarAtribuicoesDaPauta(p.duplicada.id).then(String).catch(() => "?"))
+      );
       const linhas = plano.map(
         (p, i) =>
           `• Apagar: ${nomeVersao(p.duplicada)}\n   → manter: ${nomeVersao(p.manter)}\n   (${contagens[i]} atribuição(ões) serão transferidas)`
@@ -92,11 +94,14 @@ const PainelRetificacoes: React.FC<{
       );
       if (!ok) return;
       const r = await executarUnificacao(plano);
-      toast.success(`${r.apagadas} entrada(s) unificada(s); ${r.atribuicoes} atribuição(ões) transferida(s).`);
+      toast.success(`${r.apagadas} entrada(s) unificada(s); ${r.atribuicoes} atribuição(ões) transferida(s).`, { duration: 6000 });
+      if (r.avisos.length)
+        toast(`Etapa pulada por falta de permissão: ${r.avisos.join("; ")} (não afeta atribuições nem análises).`, { icon: "ℹ️", duration: 8000 });
       onUnificado?.(plano);
     } catch (e: any) {
       console.error(e);
-      toast.error(e?.message || "Falha ao unificar as entradas.");
+      toast.error(e?.message || "Falha ao unificar as entradas.", { duration: 12000 });
+      onUnificado?.([]); // recarrega a lista: entradas já unificadas antes do erro somem
     } finally {
       setUnificando(false);
     }
